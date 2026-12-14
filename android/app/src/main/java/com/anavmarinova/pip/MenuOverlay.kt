@@ -133,6 +133,7 @@ class MenuOverlay(private val ctx: Context, private val wm: WindowManager, priva
         root.addView(head)
         val grid = GridLayout(ctx).apply { columnCount = 3 }
         val list = AppLinks.all(ctx)
+        val inst = AppLinks.installedMap(ctx)
         val tileW = (w - dp(28f)) / 3
         list.forEach { a ->
             val tile = LinearLayout(ctx).apply {
@@ -144,11 +145,17 @@ class MenuOverlay(private val ctx: Context, private val wm: WindowManager, priva
             tile.addView(TextView(ctx).apply {
                 text = a.name.trim().take(1).uppercase(); textSize = 18f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
                 background = GradientDrawable().apply { setColor(a.color); cornerRadius = 12f * d }
+                if (a.url.isEmpty() && a.pkg.isNotEmpty()) try { background = ctx.packageManager.getApplicationIcon(a.pkg); text = "" } catch (_: Exception) {}
             }, LinearLayout.LayoutParams(dp(40f), dp(40f)))
             tile.addView(TextView(ctx).apply {
                 text = a.name; textSize = 12f; setTextColor(ink); gravity = Gravity.CENTER; maxLines = 2
                 setPadding(0, dp(5f), 0, 0)
             })
+            if (inst.containsKey(a)) tile.addView(TextView(ctx).apply {
+                text = "APP"; textSize = 9.5f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
+                background = GradientDrawable().apply { setColor(acc); cornerRadius = 20f * d }
+                setPadding(dp(7f), dp(1f), dp(7f), dp(1f))
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4f) })
             grid.addView(tile, GridLayout.LayoutParams().apply { width = tileW - dp(6f); setMargins(dp(3f), dp(3f), dp(3f), dp(3f)) })
         }
         val scroll = ScrollView(ctx).apply { addView(grid) }

@@ -2,7 +2,10 @@ package com.anavmarinova.pip
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -52,10 +55,48 @@ object AppLinks {
     fun remove(c: Context, index: Int) { val l = all(c).toMutableList(); if (index in l.indices) { l.removeAt(index); save(c, l) } }
     fun reset(c: Context) = c.getSharedPreferences("pip", Context.MODE_PRIVATE).edit().remove("apps").apply()
 
-    /** Installed app first (e.g. the Kasetka phone app), otherwise the link in the browser. */
+    fun addApp(c: Context, name: String, pkg: String) { val l = all(c); save(c, listOf(AppLink(name, "", COLORS[l.size % COLORS.size], pkg)) + l) }
+
+    @Suppress("DEPRECATION")
+    private fun installedInfos(c: Context): List<ApplicationInfo> = try {
+        if (Build.VERSION.SDK_INT >= 33) c.packageManager.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()))
+        else c.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+    } catch (_: Exception) { emptyList() }
+
+    /** Web apps installed with Chrome's "Install app" (WebAPKs): their web address -> package. */
+    private fun webApks(c: Context): List<Pair<String, String>> = installedInfos(c).mapNotNull { ai ->
+        val md = ai.metaData ?: return@mapNotNull null
+        val start = md.getString("org.chromium.webapk.shell_apk.scope") ?: md.getString("org.chromium.webapk.shell_apk.startUrl") ?: return@mapNotNull null
+        start to ai.packageName
+    }
+
+    private fun norm(u: String) = u.lowercase().removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/')
+
+    /** The installed app for this shelf entry, if any: its own package, or a matching installed web app. */
+    fun installedPkg(c: Context, a: AppLink, cache: List<Pair<String, String>>? = null): String? {
+        if (a.pkg.isNotEmpty() && c.packageManager.getLaunchIntentForPackage(a.pkg) != null) return a.pkg
+        if (a.url.isEmpty()) return null
+        val u = norm(a.url)
+        return (cache ?: webApks(c)).firstOrNull { (scope, _) -> val s = norm(scope); s.isNotEmpty() && (u.startsWith(s) || s.startsWith(u)) }?.second
+    }
+
+    /** Marks every shelf entry that is installed on this phone. */
+    fun installedMap(c: Context): Map<AppLink, String> { val w = webApks(c); return all(c).mapNotNull { a -> installedPkg(c, a, w)?.let { a to it } }.toMap() }
+
+    /** Phone apps that can be put on the shelf. */
+    fun launchable(c: Context): List<Pair<String, String>> {
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        val list = c.packageManager.queryIntentActivities(i, 0)
+        return list.map { it.loadLabel(c.packageManager).toString() to it.activityInfo.packageName }
+            .filter { it.second != c.packageName }.distinctBy { it.second }.sortedBy { it.first.lowercase() }
+    }
+
+    /** Installed app first (Kasetka phone app, an installed web app), otherwise the link in the browser. */
     fun open(c: Context, a: AppLink) {
-        val i = (if (a.pkg.isNotEmpty()) c.packageManager.getLaunchIntentForPackage(a.pkg) else null)
-            ?: Intent(Intent.ACTION_VIEW, Uri.parse(a.url))
+        val pkg = installedPkg(c, a)
+        val i = (if (pkg != null) c.packageManager.getLaunchIntentForPackage(pkg) else null)
+            ?: (if (a.url.isNotEmpty()) Intent(Intent.ACTION_VIEW, Uri.parse(a.url)) else return)
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try { c.startActivity(i) } catch (_: Exception) {}
     }

@@ -194,13 +194,14 @@ class MainActivity : Activity() {
 
     private fun paintApps() {
         appsBox.removeAllViews()
+        val inst = AppLinks.installedMap(this)
         AppLinks.all(this).forEachIndexed { i, a ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dpi(5f), 0, dpi(5f)) }
             row.addView(TextView(this).apply {
                 text = a.name.trim().take(1).uppercase(); setTextColor(Color.WHITE); gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
                 background = rounded(a.color, 9f)
             }, LinearLayout.LayoutParams(dpi(30f), dpi(30f)))
-            row.addView(text(a.name, 15f, ink).apply { setPadding(dpi(10f), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(text(a.name + (if (inst.containsKey(a)) "  · installed app" else ""), 15f, ink).apply { setPadding(dpi(10f), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(TextView(this).apply {
                 text = "Remove"; textSize = 13f; setTextColor(soft); setPadding(dpi(10f), dpi(8f), dpi(4f), dpi(8f))
                 setOnClickListener { AppLinks.remove(this@MainActivity, i); paintApps() }
@@ -221,6 +222,42 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(pill("Reset list", ghost = true) { AppLinks.reset(this); paintApps() }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dpi(8f) })
         appsBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(6f) })
+        appsBox.addView(pill("Add an installed app", ghost = true) { pickApp() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(8f) })
+        appsBox.addView(text("Apps marked \"installed app\" open as the app (e.g. Kasetka, or a site installed with Chrome → ⋮ → Install app). The rest open in your browser.", 12.5f, soft).apply { setPadding(0, dpi(8f), 0, 0) })
+    }
+
+    private fun pickApp() {
+        val apps = AppLinks.launchable(this)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(16f), dpi(8f), dpi(16f), 0) }
+        val search = EditText(this).apply { hint = "Search apps"; isSingleLine = true }
+        val lv = ListView(this)
+        var shown = apps
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = shown.size
+            override fun getItem(i: Int) = shown[i]
+            override fun getItemId(i: Int) = i.toLong()
+            override fun getView(i: Int, cv: View?, parent: ViewGroup?): View {
+                val row = (cv as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dpi(8f), 0, dpi(8f))
+                    addView(ImageView(this@MainActivity), LinearLayout.LayoutParams(dpi(36f), dpi(36f)))
+                    addView(TextView(this@MainActivity).apply { textSize = 16f; setPadding(dpi(12f), 0, 0, 0) })
+                }
+                val (label, pkg) = shown[i]
+                (row.getChildAt(0) as ImageView).setImageDrawable(try { packageManager.getApplicationIcon(pkg) } catch (_: Exception) { null })
+                (row.getChildAt(1) as TextView).text = label
+                return row
+            }
+        }
+        lv.adapter = adapter
+        box.addView(search); box.addView(lv, LinearLayout.LayoutParams(-1, dpi(420f)))
+        val dlg = android.app.AlertDialog.Builder(this).setTitle("Put an app on Pip's shelf").setView(box).setNegativeButton("Cancel", null).create()
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(e: android.text.Editable?) { val q = e.toString().lowercase(); shown = apps.filter { it.first.lowercase().contains(q) }; adapter.notifyDataSetChanged() }
+            override fun beforeTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+            override fun onTextChanged(a: CharSequence?, b: Int, c: Int, d: Int) {}
+        })
+        lv.setOnItemClickListener { _, _, i, _ -> val (label, pkg) = shown[i]; AppLinks.addApp(this, label, pkg); dlg.dismiss(); paintApps() }
+        dlg.show()
     }
 
     private fun refresh() {
