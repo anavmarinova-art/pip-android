@@ -29,6 +29,8 @@ class MainActivity : Activity() {
     private lateinit var preview: PipView
     private val sizeBtns = mutableListOf<TextView>()
     private lateinit var root: StarLayer
+    private lateinit var shotRow: LinearLayout
+    private lateinit var appsBox: LinearLayout
 
     private val dark get() = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
     private val ink get() = if (dark) Color.rgb(243, 238, 255) else Color.rgb(42, 33, 64)
@@ -44,6 +46,7 @@ class MainActivity : Activity() {
     }
 
     override fun onConfigurationChanged(c: Configuration) { super.onConfigurationChanged(c); build() }
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); setIntent(i); build() }
 
     override fun onResume() {
         super.onResume()
@@ -116,8 +119,22 @@ class MainActivity : Activity() {
         })
         col.addView(toggle("Come back after restart", "Pip returns when the phone turns on", Prefs.onBoot(this)) { Prefs.setOnBoot(this, it) })
 
+        // screenshots need Android's accessibility switch once
+        col.addView(label("Screenshots"))
+        shotRow = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded(card, 18f); setPadding(dpi(16f), dpi(14f), dpi(16f), dpi(14f)) }
+        col.addView(shotRow, LinearLayout.LayoutParams(-1, -2))
+        paintShotRow()
+
+        // my apps shelf editor
+        col.addView(label("My apps (hold Pip → My apps)"))
+        appsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rounded(card, 18f); setPadding(dpi(12f), dpi(8f), dpi(12f), dpi(12f)) }
+        col.addView(appsBox, LinearLayout.LayoutParams(-1, -2))
+        paintApps()
+
         col.addView(text(
             "• Tap Pip to open Claude and chat.\n" +
+            "• Hold Pip for Claude, My apps, Screenshot and Record.\n" +
+            "• Recordings go to Movies › Pip Recordings (picture only, no sound).\n" +
             "• Drag him anywhere and let go — he drops back down.\n" +
             "• He walks, sits, looks around and sometimes naps.\n" +
             "• He follows you onto the cover screen when you fold the phone.\n" +
@@ -126,6 +143,7 @@ class MainActivity : Activity() {
 
         setContentView(root)
         refresh()
+        if (intent?.getStringExtra("setup") == "shot") scroll.post { scroll.smoothScrollTo(0, shotRow.top - dpi(60f)) }
     }
 
     private fun animatePreview() {
@@ -147,7 +165,66 @@ class MainActivity : Activity() {
         })
     }
 
+    private fun paintShotRow() {
+        shotRow.removeAllViews()
+        if (PipAccessibility.enabled(this)) {
+            shotRow.addView(text("Screenshots are on ✓", 16f, ink))
+            shotRow.addView(text("Hold Pip → Screenshot. Pip hides, Android takes the shot and saves it to your Screenshots.", 13.5f, soft))
+            return
+        }
+        shotRow.addView(text("Turn on screenshots (once)", 16f, ink, bold = true))
+        shotRow.addView(text(
+            "1. Tap Open settings, then Installed apps → Pip screenshots → turn it On.\n" +
+            "2. If the switch is greyed out (\"Restricted setting\"): tap App info below, then ⋮ (top right) → Allow restricted settings, and try step 1 again.",
+            13.5f, soft).apply { setLineSpacing(0f, 1.2f); setPadding(0, dpi(6f), 0, dpi(10f)) })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(pill("Open settings") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(pill("App info", ghost = true) { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) },
+            LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dpi(8f) })
+        shotRow.addView(row)
+    }
+
+    private fun pill(label: String, ghost: Boolean = false, click: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 15f; gravity = Gravity.CENTER
+        setTextColor(if (ghost) ink else Color.WHITE)
+        background = rounded(if (ghost) card else acc, 22f, if (ghost) (if (dark) Color.rgb(61, 49, 87) else Color.rgb(228, 220, 250)) else 0)
+        setPadding(dpi(12f), dpi(11f), dpi(12f), dpi(11f))
+        setOnClickListener { click() }
+    }
+
+    private fun paintApps() {
+        appsBox.removeAllViews()
+        AppLinks.all(this).forEachIndexed { i, a ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dpi(5f), 0, dpi(5f)) }
+            row.addView(TextView(this).apply {
+                text = a.name.trim().take(1).uppercase(); setTextColor(Color.WHITE); gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD
+                background = rounded(a.color, 9f)
+            }, LinearLayout.LayoutParams(dpi(30f), dpi(30f)))
+            row.addView(text(a.name, 15f, ink).apply { setPadding(dpi(10f), 0, 0, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(TextView(this).apply {
+                text = "Remove"; textSize = 13f; setTextColor(soft); setPadding(dpi(10f), dpi(8f), dpi(4f), dpi(8f))
+                setOnClickListener { AppLinks.remove(this@MainActivity, i); paintApps() }
+            })
+            row.setOnClickListener { AppLinks.open(this, a) }
+            appsBox.addView(row)
+        }
+        val name = EditText(this).apply { hint = "Name"; textSize = 15f; setTextColor(ink); setHintTextColor(soft); isSingleLine = true }
+        val url = EditText(this).apply { hint = "https:// link"; textSize = 15f; setTextColor(ink); setHintTextColor(soft); isSingleLine = true
+            inputType = android.text.InputType.TYPE_TEXT_VARIATION_URI or android.text.InputType.TYPE_CLASS_TEXT }
+        appsBox.addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(8f) })
+        appsBox.addView(url, LinearLayout.LayoutParams(-1, -2))
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(pill("Add app") {
+            val n = name.text.toString().trim(); val u = url.text.toString().trim()
+            if (n.isEmpty() || !u.startsWith("https://")) Toast.makeText(this, "Add a name and a link starting with https://", Toast.LENGTH_SHORT).show()
+            else { AppLinks.add(this, n, u); paintApps() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(pill("Reset list", ghost = true) { AppLinks.reset(this); paintApps() }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dpi(8f) })
+        appsBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(6f) })
+    }
+
     private fun refresh() {
+        if (::shotRow.isInitialized) paintShotRow()
         val can = Settings.canDrawOverlays(this)
         when {
             !can -> { main.text = "Allow Pip on top of other apps"; status.text = "Android needs your OK first: turn on \"Display over other apps\" (Appear on top) for Pip." }

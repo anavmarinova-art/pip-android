@@ -3,6 +3,7 @@
 Pip, the plush dragon, walks on top of your phone screen (main and cover screen).
 
 - Tap Pip → opens Claude to chat
+- Hold Pip → menu: Claude, My apps (artifact shortcuts), Screenshot, Record
 - Drag him anywhere and let go → he drops back down
 - He walks, sits, looks around and naps; Nap / Hide from his notification
 - Size, Whimsy (rainbow glow + sparkles) and "come back after restart" in the app

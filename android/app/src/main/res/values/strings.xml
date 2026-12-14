@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="acc_desc">Lets Pip press Android\'s own screenshot button when you pick Screenshot from his menu. Pip does not read or collect anything on your screen.</string>
+</resources>

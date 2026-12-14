@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.*
 import android.provider.Settings
 import android.view.*
+import android.widget.TextView
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -26,6 +27,10 @@ class PipService : Service(), Choreographer.FrameCallback {
         const val ACTION_STOP = "com.anavmarinova.pip.STOP"
         const val ACTION_NAP = "com.anavmarinova.pip.NAP"
         const val ACTION_REFRESH = "com.anavmarinova.pip.REFRESH"
+        const val ACTION_RECORD_GO = "com.anavmarinova.pip.RECORD_GO"
+        const val ACTION_STOP_REC = "com.anavmarinova.pip.STOP_REC"
+        const val ACTION_SHOW = "com.anavmarinova.pip.SHOW"
+        const val ACTION_SHOT = "com.anavmarinova.pip.SHOT"
         var running = false; private set
 
         fun start(c: Context) {
@@ -58,6 +63,10 @@ class PipService : Service(), Choreographer.FrameCallback {
     private var lastFrame = 0L
     private var gazeT = 0L
     private var paused = false
+    private var menu: MenuOverlay? = null
+    private var recorder: Recorder? = null
+    private var pill: TextView? = null
+    private var hidden = false
 
     private val screenRx = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -73,6 +82,15 @@ class PipService : Service(), Choreographer.FrameCallback {
             ACTION_STOP -> { Prefs.setWanted(this, false); stopSelf(); return START_NOT_STICKY }
             ACTION_NAP -> { setState(Mood.SLEEP, 40_000); return START_STICKY }
             ACTION_REFRESH -> { rebuild(); return START_STICKY }
+            ACTION_SHOW -> { setHidden(false); return START_STICKY }
+            ACTION_SHOT -> { screenshot(); return START_STICKY }
+            ACTION_STOP_REC -> { recorder?.stop(); return START_STICKY }
+            ACTION_RECORD_GO -> {
+                val code = intent.getIntExtra("code", 0)
+                @Suppress("DEPRECATION") val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("data", Intent::class.java) else intent.getParcelableExtra("data")
+                if (data != null) beginRecording(code, data) else setHidden(false)
+                return START_STICKY
+            }
         }
         if (Build.VERSION.SDK_INT >= 34) startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(1, notification())
@@ -120,6 +138,13 @@ class PipService : Service(), Choreographer.FrameCallback {
         else try { wm.removeView(old) } catch (_: Exception) {}
         v.setOnTouchListener(touch)
         view = v
+        menu?.closeAll(notify = false)
+        menu = MenuOverlay(wctx, wm, object : MenuOverlay.Actions {
+            override fun claude() { setState(Mood.HAPPY, 900); AppLinks.openClaude(this@PipService) }
+            override fun screenshot() { this@PipService.screenshot() }
+            override fun record() { askToRecord() }
+            override fun closed() { if (state == Mood.HAPPY && stateUntil - SystemClock.uptimeMillis() > 5000) setState(Mood.IDLE, 2000) }
+        })
         place()
         wm.addView(v, lp)
     }
@@ -160,6 +185,7 @@ class PipService : Service(), Choreographer.FrameCallback {
         lastFrame = nowMs
         val t = SystemClock.uptimeMillis()
         val speed = 34f * dens * (Prefs.widthDp(this) / 86f)
+        recorder?.let { r -> if (r.active) pill?.text = "  \u25CF  " + fmt((System.currentTimeMillis() - r.startedAt) / 1000) + "   Stop  " }
 
         when (state) {
             Mood.WALK -> {
@@ -217,6 +243,14 @@ class PipService : Service(), Choreographer.FrameCallback {
     private var downRawX = 0f; private var downRawY = 0f; private var grabX = 0f; private var grabY = 0f
     private var dragging = false; private var lastMoveT = 0L; private var lastRawX = 0f; private var lastRawY = 0f
     private var touching = false
+    private var longFired = false
+    private val handler = Handler(Looper.getMainLooper())
+    private val longPress = Runnable {
+        if (touching && !dragging) {
+            longFired = true; buzz(20); setState(Mood.HAPPY, 60_000)
+            menu?.showMenu(x.toInt(), y.toInt(), vw, screenW)
+        }
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     private val touch = View.OnTouchListener { v, e ->
@@ -227,12 +261,15 @@ class PipService : Service(), Choreographer.FrameCallback {
                 touching = true; dragging = false
                 downRawX = e.rawX; downRawY = e.rawY; grabX = e.rawX - x; grabY = e.rawY - y
                 lastRawX = e.rawX; lastRawY = e.rawY; lastMoveT = SystemClock.uptimeMillis()
+                longFired = false
+                handler.postDelayed(longPress, 420)
                 true
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!touching) return@OnTouchListener false
                 val slop = 10 * dens
-                if (!dragging && (abs(e.rawX - downRawX) > slop || abs(e.rawY - downRawY) > slop)) { dragging = true; setState(Mood.DRAG, Long.MAX_VALUE / 4); buzz(8) }
+                if (longFired) return@OnTouchListener true
+                if (!dragging && (abs(e.rawX - downRawX) > slop || abs(e.rawY - downRawY) > slop)) { handler.removeCallbacks(longPress); menu?.closeAll(notify = false); dragging = true; setState(Mood.DRAG, Long.MAX_VALUE / 4); buzz(8) }
                 if (dragging) {
                     val now = SystemClock.uptimeMillis(); val dt = max(1L, now - lastMoveT) / 1000f
                     vx = vx * 0.5f + ((e.rawX - lastRawX) / dt) * 0.5f; vy = (e.rawY - lastRawY) / dt
@@ -245,6 +282,8 @@ class PipService : Service(), Choreographer.FrameCallback {
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (!touching) return@OnTouchListener false
                 touching = false
+                handler.removeCallbacks(longPress)
+                if (longFired) { longFired = false; return@OnTouchListener true }
                 if (dragging) { vy = vy.coerceIn(-1500f * dens, 1500f * dens); vx = vx.coerceIn(-1800f * dens, 1800f * dens); setState(Mood.FALL, Long.MAX_VALUE / 4) }
                 else if (e.actionMasked == MotionEvent.ACTION_UP) onTap()
                 dragging = false
@@ -255,19 +294,89 @@ class PipService : Service(), Choreographer.FrameCallback {
     }
 
     private fun onTap() {
+        if (menu?.open == true) { menu?.closeAll(); return }
         buzz(15)
         setState(Mood.HAPPY, 1200)
-        Handler(Looper.getMainLooper()).postDelayed({ openClaude() }, 450)
+        handler.postDelayed({ AppLinks.openClaude(this) }, 450)
     }
 
-    private fun openClaude() {
-        val i = packageManager.getLaunchIntentForPackage("com.anthropic.claude")
-            ?: Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai/new"))
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try { startActivity(i) } catch (_: Exception) {
-            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://claude.ai/new")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
-        }
+    // ---------- screenshot & recording ----------
+    private fun setHidden(h: Boolean) {
+        hidden = h
+        view?.visibility = if (h) View.INVISIBLE else View.VISIBLE
     }
+
+    private fun screenshot() {
+        val acc = PipAccessibility.instance
+        if (acc == null) { openSetup("shot"); return }
+        setHidden(true)
+        handler.postDelayed({ acc.screenshot() }, 280)
+        handler.postDelayed({ setHidden(false); setState(Mood.HAPPY, 1000) }, 1600)
+    }
+
+    private fun openSetup(why: String) {
+        try { startActivity(Intent(this, MainActivity::class.java).putExtra("setup", why).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
+    }
+
+    private fun askToRecord() {
+        if (recorder?.active == true) { recorder?.stop(); return }
+        setHidden(true)
+        try { startActivity(Intent(this, RecordActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)) }
+        catch (_: Exception) { setHidden(false) }
+    }
+
+    private fun beginRecording(code: Int, data: Intent) {
+        try {
+            if (Build.VERSION.SDK_INT >= 34) startForeground(1, notification(true), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            else startForeground(1, notification(true), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } catch (_: Exception) { setHidden(false); return }
+        val r = Recorder(wctx, wm) { uri -> recordingDone(uri) }
+        recorder = r
+        if (!r.start(code, data)) { recorder = null; setHidden(false); backToNormal(); toastNote("Recording could not start"); return }
+        showPill()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showPill() {
+        val tv = TextView(wctx).apply {
+            textSize = 13f; setTextColor(android.graphics.Color.WHITE); typeface = android.graphics.Typeface.DEFAULT_BOLD
+            background = android.graphics.drawable.GradientDrawable().apply { setColor(android.graphics.Color.argb(220, 224, 50, 40)); cornerRadius = 40f * dens }
+            setPadding((6 * dens).toInt(), (6 * dens).toInt(), (6 * dens).toInt(), (6 * dens).toInt())
+            text = "  \u25CF  0:00   Stop  "
+            setOnClickListener { recorder?.stop() }
+        }
+        val p = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS, PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.END; x = (10 * dens).toInt(); y = (60 * dens).toInt() }
+        try { wm.addView(tv, p); pill = tv } catch (_: Exception) {}
+    }
+
+    private fun recordingDone(uri: Uri?) {
+        pill?.let { try { wm.removeView(it) } catch (_: Exception) {} }; pill = null
+        recorder = null
+        setHidden(false); setState(Mood.HAPPY, 1200)
+        backToNormal()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("pipdone", "Pip recordings", NotificationManager.IMPORTANCE_DEFAULT))
+        val b = Notification.Builder(this, "pipdone").setSmallIcon(android.R.drawable.ic_media_play).setAutoCancel(true)
+        if (uri != null) {
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            b.setContentTitle("Recording saved").setContentText("Movies › Pip Recordings · tap to watch")
+                .setContentIntent(PendingIntent.getActivity(this, 5, view, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        } else b.setContentTitle("Recording didn't save").setContentText("Try again from Pip's menu")
+        try { nm.notify(2, b.build()) } catch (_: Exception) {}
+    }
+
+    private fun backToNormal() {
+        try {
+            if (Build.VERSION.SDK_INT >= 34) startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            else startForeground(1, notification())
+        } catch (_: Exception) {}
+    }
+
+    private fun toastNote(s: String) { try { android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_SHORT).show() } catch (_: Exception) {} }
+    private fun fmt(sec: Long) = "${sec / 60}:${(sec % 60).toString().padStart(2, '0')}"
 
     private fun buzz(ms: Long) {
         try {
@@ -276,7 +385,7 @@ class PipService : Service(), Choreographer.FrameCallback {
         } catch (_: Exception) {}
     }
 
-    private fun notification(): Notification {
+    private fun notification(rec: Boolean = false): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("pip", "Pip on screen", NotificationManager.IMPORTANCE_MIN).apply {
             description = "Shown while Pip walks on your screen"; setShowBadge(false)
@@ -285,10 +394,20 @@ class PipService : Service(), Choreographer.FrameCallback {
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), flags)
         val nap = PendingIntent.getService(this, 1, Intent(this, PipService::class.java).setAction(ACTION_NAP), flags)
         val stop = PendingIntent.getService(this, 2, Intent(this, PipService::class.java).setAction(ACTION_STOP), flags)
+        if (rec) {
+            val stopRec = PendingIntent.getService(this, 3, Intent(this, PipService::class.java).setAction(ACTION_STOP_REC), flags)
+            return Notification.Builder(this, "pip")
+                .setSmallIcon(android.R.drawable.presence_video_online)
+                .setContentTitle("Pip is recording your screen")
+                .setContentText("Tap Stop when you're done")
+                .setContentIntent(stopRec).setOngoing(true)
+                .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Stop recording", stopRec).build())
+                .build()
+        }
         return Notification.Builder(this, "pip")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentTitle("Pip is walking around")
-            .setContentText("Tap Pip to chat with Claude")
+            .setContentText("Tap Pip for Claude · hold him for apps, screenshot and recording")
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Nap", nap).build())
@@ -298,6 +417,9 @@ class PipService : Service(), Choreographer.FrameCallback {
 
     override fun onDestroy() {
         running = false
+        recorder?.stop()
+        menu?.closeAll(notify = false)
+        pill?.let { try { wm.removeView(it) } catch (_: Exception) {} }
         Choreographer.getInstance().removeFrameCallback(this)
         try { unregisterReceiver(screenRx) } catch (_: Exception) {}
         try { getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener) } catch (_: Exception) {}
